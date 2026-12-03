@@ -55,6 +55,31 @@ def read(vid, q_out):
     q_out.put(None)
     vid.release()
 
+def draw_overlay(frame, lanes, alpha = 0.35):
+    #filtering valid lanes and converting to int32
+    lanes = [lane.astype(np.int32) for lane in lanes if len(lane) >= 2]
+    if len(lanes) < 2:
+        return frame
+    #sorting lanes points in descending order by y coordinate
+    lanes = [lane[np.argsort(-lane[:, -1])] for lane in lanes]
+    #sorting lanes from left to right after x coordinate
+    lanes.sort(key = lambda lane: lane[0, 0])
+    overlay = frame.copy()
+    center_x = frame.shape[1] // 2
+    for i in range(len(lanes) - 1):
+        left = lanes[i]
+        right = lanes[i + 1]
+        y_min = max(min(left[:, 1]), min(right[:, 1]))
+        y_max = min(max(left[:, 1]), max(right[:, 1]))
+        #get the points only between y_min and y_max
+        l_pts = left[(left[:, 1] >= y_min) & (left[:, 1] <= y_max)]
+        r_pts = right[(right[:, 1] >= y_min) & (right[:, 1] <= y_max)]
+        if len(l_pts) < 2 or len(r_pts) < 2 or l_pts[0, 0] >= r_pts[0, 0]:
+            continue
+        poly = np.vstack([l_pts, r_pts[::-1]])
+        color = (0, 220, 0) if l_pts[0, 0] <= center_x <= r_pts[0, 0] else (220, 140, 0)
+        cv2.fillPoly(overlay, [poly], color)
+    return cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0)
 
 def process(q_in, q_out, gt_data=None):
     #processes each frame through the LaneATT model and draws the results
@@ -106,6 +131,7 @@ def process(q_in, q_out, gt_data=None):
         #draws the predicted lanes on a copy of the original frame
         processed_frames = frame.copy()
         if predictions and len(predictions[0]) > 0:
+            all_lanes = []
             for lane in predictions[0]:
                 pts = lane.points.copy()
                 #scale normalized coordinates [0, 1] back to the target resolution
@@ -113,7 +139,13 @@ def process(q_in, q_out, gt_data=None):
                 pts[:, 1] *= NEW_HEIGHT
                 pts = pts.round().astype(int)
 
-                #draw each point of the lane in red
+                all_lanes.append(pts)
+
+            #draw the lane overlay
+            processed_frames = draw_overlay(processed_frames, all_lanes)
+
+            #draw each point of the lane in red
+            for pts in all_lanes:
                 for x, y in pts:
                     cv2.circle(processed_frames, (x, y), 3, (0, 0, 255), thickness=-1)
 

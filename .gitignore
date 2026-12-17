@@ -23,3 +23,14 @@ dist/
 *.so
 *.o
 *.pyd
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/
+LaneATT/experiments/laneatt_r34_culane_from_tusimple/*
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/models/
+LaneATT/experiments/laneatt_r34_culane_from_tusimple/models/*
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/models/model_0005.pt
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/config.yaml
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/log_train.txt
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/log_test.txt
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/vizualizari/
+!LaneATT/experiments/laneatt_r34_culane_from_tusimple/results/
+LaneATT/experiments/laneatt_r34_culane_from_tusimple/results/epoch_0005/test_predictions/

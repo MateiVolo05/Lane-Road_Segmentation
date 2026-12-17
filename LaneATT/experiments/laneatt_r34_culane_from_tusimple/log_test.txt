@@ -1,0 +1,98 @@
+[2026-12-16 21:02:25,571] [lib.experiment] [DEBUG] CLI Args:
+ Namespace(mode='test', exp_name='laneatt_r34_culane_from_tusimple', cfg=None, resume=False, epoch=None, init_from=None, cpu=False, save_predictions=False, view=None, deterministic=False)
+[2026-12-16 21:02:26,543] [lib.runner] [INFO] Loading model experiments/laneatt_r34_culane_from_tusimple/models/model_0005.pt
+[2026-12-16 21:02:27,128] [lib.datasets.culane] [INFO] Loading CULane annotations (cached)...
+[2026-12-16 21:02:31,171] [lib.datasets.culane] [INFO] 34680 annotations loaded, with a maximum of 4 lanes in an image.
+[2026-12-16 21:02:31,172] [lib.datasets.lane_dataset] [INFO] Transforming annotations to the model's target format...
+[2026-12-16 21:02:58,165] [lib.datasets.lane_dataset] [INFO] Done.
+[2026-12-16 21:02:58,167] [lib.experiment] [DEBUG] Beginning testing session. CFG used:
+# Fine-tuning of laneatt_r34_tusimple (model_0100.pt) on CULane. Keeps the TuSimple anchor set so the
+# pretrained attention layer stays valid; lower lr and 5 epochs since training starts from trained weights.
+# Model settings
+val_every: 1000
+model_checkpoint_interval: 1
+seed: 0
+model:
+  name: LaneATT
+  parameters:
+    backbone: resnet34
+    S: &S 72
+    topk_anchors: 1000
+    anchors_freq_path: 'data/tusimple_anchors_freq.pt'
+    img_h: &img_h 360
+    img_w: &img_w 640
+batch_size: 8
+epochs: 5
+loss_parameters: {}
+train_parameters:
+  conf_threshold:
+  nms_thres: 15.
+  nms_topk: 3000
+test_parameters:
+  conf_threshold: 0.5
+  nms_thres: 50.
+  nms_topk: &max_lanes 4
+optimizer:
+  name: Adam
+  parameters:
+    lr: 0.0001
+lr_scheduler:
+  name: CosineAnnealingLR
+  parameters:
+    T_max: 55550 # 5 * 11110 iterations
+
+# Dataset settings
+datasets:
+  train:
+    type: LaneDataset
+    parameters:
+      S: *S
+      dataset: culane
+      split: train
+      img_size: [*img_h, *img_w]
+      max_lanes: *max_lanes
+      normalize: false
+      aug_chance: 1.0
+      augmentations:
+        - name: Affine
+          parameters:
+            translate_px:
+             x: !!python/tuple [-25, 25]
+             y: !!python/tuple [-10, 10]
+            rotate: !!python/tuple [-6, 6]
+            scale: !!python/tuple [0.85, 1.15]
+        - name: HorizontalFlip
+          parameters:
+            p: 0.5
+
+      root: "datasets/culane"
+
+  test:
+    type: LaneDataset
+    parameters:
+      S: *S
+      dataset: culane
+      split: test
+      img_size: [*img_h, *img_w]
+      max_lanes: *max_lanes
+      normalize: false
+      aug_chance: 0
+      augmentations:
+      root: "datasets/culane"
+
+  val:
+    type: LaneDataset
+    parameters:
+      S: *S
+      dataset: culane
+      split: val
+      img_size: [*img_h, *img_w]
+      max_lanes: *max_lanes
+      normalize: false
+      aug_chance: 0
+      augmentations:
+      root: "datasets/culane"
+
+[2026-12-16 21:17:57,942] [lib.experiment] [DEBUG] Testing session finished on model after epoch 5.
+[2026-12-16 21:17:57,943] [lib.experiment] [INFO] Results:
+ {'TP': 65455, 'FP': 15769, 'FN': 39431, 'Precision': 0.8058578745198464, 'Recall': 0.6240585016112732, 'F1': 0.703401214335608}

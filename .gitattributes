@@ -1,3 +1,4 @@
 LaneATT/experiments/laneatt_r34_tusimple/models/model_0100.pt filter=lfs diff=lfs merge=lfs -text
 demo_videos/demo_0530_part1.avi filter=lfs diff=lfs merge=lfs -text
 demo_videos/demo_0531_part1.avi filter=lfs diff=lfs merge=lfs -text
+LaneATT/experiments/laneatt_r34_culane_from_tusimple/models/model_0005.pt filter=lfs diff=lfs merge=lfs -text

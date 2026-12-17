@@ -15,6 +15,7 @@ def parse_args():
     parser.add_argument("--cfg", help="Config file")
     parser.add_argument("--resume", action="store_true", help="Resume training")
     parser.add_argument("--epoch", type=int, help="Epoch to test the model on")
+    parser.add_argument("--init_from", help="Checkpoint to start training from (fine-tuning); ignored with --resume")
     parser.add_argument("--cpu", action="store_true", help="(Unsupported) Use CPU instead of GPU")
     parser.add_argument("--save_predictions", action="store_true", help="Save predictions to pickle file")
     parser.add_argument("--view", choices=["all", "mistakes"], help="Show predictions")
@@ -46,7 +47,8 @@ def main():
     cfg = Config(cfg_path)
     exp.set_cfg(cfg, override=False)
     device = torch.device('cpu') if not torch.cuda.is_available() or args.cpu else torch.device('cuda')
-    runner = Runner(cfg, exp, device, view=args.view, resume=args.resume, deterministic=args.deterministic)
+    runner = Runner(cfg, exp, device, view=args.view, resume=args.resume, deterministic=args.deterministic,
+                    init_from=args.init_from)
     if args.mode == 'train':
         try:
             runner.train()

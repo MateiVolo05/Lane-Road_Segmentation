@@ -20,6 +20,8 @@ else:
 
 setup(
     name='nms',
+    packages=['nms'],
+    package_dir={'': 'src'},  # installs src/nms/__init__.py next to the compiled nms.details
     ext_modules=ext_modules,
     cmdclass={'build_ext': BuildExtension}
 )

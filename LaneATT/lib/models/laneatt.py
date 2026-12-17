@@ -6,7 +6,10 @@ import numpy as np
 import torch.nn as nn
 from torchvision.models import resnet18, resnet34
 
-#from nms import nms
+try:  # compiled CUDA NMS (lib/nms): needed for training speed (nms_topk=3000); falls back to nms_pytorch
+    from nms import nms as nms_cuda
+except ImportError:
+    nms_cuda = None
 from lib.lane import Lane
 from lib.focal_loss import FocalLoss
 
@@ -176,7 +179,8 @@ class LaneATT(nn.Module):
                 if proposals.shape[0] == 0:
                     proposals_list.append((proposals[[]], self.anchors[[]], attention_matrix[[]], None))
                     continue
-                keep, num_to_keep, _ = nms_pytorch(proposals, scores, overlap=nms_thres, top_k=nms_topk)
+                nms_fn = nms_cuda if (nms_cuda is not None and proposals.is_cuda) else nms_pytorch
+                keep, num_to_keep, _ = nms_fn(proposals, scores, overlap=nms_thres, top_k=nms_topk)
                 keep = keep[:num_to_keep]
             proposals = proposals[keep]
             anchor_inds = anchor_inds[keep]
@@ -232,10 +236,10 @@ class LaneATT(nn.Module):
                 positive_starts = (positives[:, 2] * self.n_strips).round().long()
                 target_starts = (target[:, 2] * self.n_strips).round().long()
                 target[:, 4] -= positive_starts - target_starts
-                all_indices = torch.arange(num_positives, dtype=torch.long)
+                all_indices = torch.arange(num_positives, dtype=torch.long, device=proposals.device)
                 ends = (positive_starts + target[:, 4] - 1).round().long()
                 invalid_offsets_mask = torch.zeros((num_positives, 1 + self.n_offsets + 1),
-                                                   dtype=torch.int)  # length + S + pad
+                                                   dtype=torch.int, device=proposals.device)  # length + S + pad
                 invalid_offsets_mask[all_indices, 1 + positive_starts] = 1
                 invalid_offsets_mask[all_indices, 1 + ends + 1] -= 1
                 invalid_offsets_mask = invalid_offsets_mask.cumsum(dim=1) == 0
@@ -370,7 +374,7 @@ class LaneATT(nn.Module):
             # if the proposal does not start at the bottom of the image,
             # extend its proposal until the x is outside the image
             mask = ~((((lane_xs[:start] >= 0.) &
-                       (lane_xs[:start] <= 1.)).cpu().numpy()[::-1].cumprod()[::-1]).astype(np.bool))
+                       (lane_xs[:start] <= 1.)).cpu().numpy()[::-1].cumprod()[::-1]).astype(bool))
             lane_xs[end + 1:] = -2
             lane_xs[:start][mask] = -2
             lane_ys = self.anchor_ys[lane_xs >= 0]

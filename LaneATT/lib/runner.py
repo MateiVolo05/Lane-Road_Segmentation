@@ -12,11 +12,12 @@ import uuid
 
 
 class Runner:
-    def __init__(self, cfg, exp, device, resume=False, view=None, deterministic=False):
+    def __init__(self, cfg, exp, device, resume=False, view=None, deterministic=False, init_from=None):
         self.cfg = cfg
         self.exp = exp
         self.device = device
         self.resume = resume
+        self.init_from = init_from
         self.view = view
         self.logger = logging.getLogger(__name__)
 
@@ -39,6 +40,11 @@ class Runner:
         if self.resume:
             last_epoch, model, optimizer, scheduler = self.exp.load_last_train_state(model, optimizer, scheduler)
             starting_epoch = last_epoch + 1
+        elif self.init_from:
+            # fine-tuning: start from another experiment's weights (read-only), fresh optimizer and scheduler
+            state = torch.load(self.init_from, map_location=self.device, weights_only=False)
+            model.load_state_dict(state['model'] if 'model' in state else state)
+            self.logger.info('Initialized model weights from %s', self.init_from)
         max_epochs = self.cfg['epochs']
         train_loader = self.get_train_dataloader()
         loss_parameters = self.cfg.get_loss_parameters()

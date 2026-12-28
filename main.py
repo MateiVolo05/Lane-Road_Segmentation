@@ -56,30 +56,47 @@ def read(vid, q_out):
     vid.release()
 
 def draw_overlay(frame, lanes, alpha = 0.35):
-    #filtering valid lanes and converting to int32
-    lanes = [lane.astype(np.int32) for lane in lanes if len(lane) >= 2]
-    if len(lanes) < 2:
+    #keep the valid lanes, sorted ascending by y
+    valid_lanes = []
+    for lane in lanes:
+        if len(lane) < 2:
+            continue
+        pts = lane[np.argsort(lane[:, 1])]
+        _, idx = np.unique(pts[:, 1], return_index = True)
+        if len(idx) >= 2:
+            valid_lanes.append(pts[idx].astype(np.float32))
+    if len(valid_lanes) < 2:
         return frame
-    #sorting lanes points in descending order by y coordinate
-    lanes = [lane[np.argsort(-lane[:, -1])] for lane in lanes]
-    #sorting lanes from left to right after x coordinate
-    lanes.sort(key = lambda lane: lane[0, 0])
+    
+    #sort from left to right at the same height reference (80% of height)
+    y_ref = min(lane[-1, 1] for lane in valid_lanes)
+    valid_lanes.sort(key = lambda lane: np.interp(y_ref, lane[:, 1], lane[:, 0]))
+
     overlay = frame.copy()
     center_x = frame.shape[1] // 2
-    for i in range(len(lanes) - 1):
-        left = lanes[i]
-        right = lanes[i + 1]
-        y_min = max(min(left[:, 1]), min(right[:, 1]))
-        y_max = min(max(left[:, 1]), max(right[:, 1]))
-        #get the points only between y_min and y_max
-        l_pts = left[(left[:, 1] >= y_min) & (left[:, 1] <= y_max)]
-        r_pts = right[(right[:, 1] >= y_min) & (right[:, 1] <= y_max)]
-        if len(l_pts) < 2 or len(r_pts) < 2 or l_pts[0, 0] >= r_pts[0, 0]:
+
+    for i in range(len(valid_lanes) - 1):
+        left, right = valid_lanes[i], valid_lanes[i + 1]
+        y_min = max(left[0, 1], right[0, 1])
+        y_max = min(left[-1, 1], right[-1, 1])
+        if y_min >= y_max:
             continue
+
+        lx = np.interp(y_max, left[:, 1], left[:, 0])
+        rx = np.interp(y_max, right[:, 1], right[:, 0])
+        if rx - lx < 20:
+            continue
+
+        l_pts = left.round().astype(np.int32)
+        r_pts = right.round().astype(np.int32)
         poly = np.vstack([l_pts, r_pts[::-1]])
-        color = (0, 220, 0) if l_pts[0, 0] <= center_x <= r_pts[0, 0] else (220, 140, 0)
+
+        color = (0, 220, 0) if lx <= center_x <= rx else (220, 140, 0)
         cv2.fillPoly(overlay, [poly], color)
-    return cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0)
+
+    return cv2.addWeighted(overlay, alpha, frame, 1-alpha, 0)
+
+
 
 def process(q_in, q_out, gt_data=None):
     #processes each frame through the LaneATT model and draws the results

@@ -68,7 +68,7 @@ def draw_overlay(frame, lanes, alpha = 0.35):
     if len(valid_lanes) < 2:
         return frame
     
-    #sort from left to right at the same height reference (80% of height)
+    #sort from left to right at the same height reference (lowest common y across all lanes)
     y_ref = min(lane[-1, 1] for lane in valid_lanes)
     valid_lanes.sort(key = lambda lane: np.interp(y_ref, lane[:, 1], lane[:, 0]))
 
@@ -87,8 +87,9 @@ def draw_overlay(frame, lanes, alpha = 0.35):
         if rx - lx < 20:
             continue
 
-        l_pts = left.round().astype(np.int32)
-        r_pts = right.round().astype(np.int32)
+        ys = np.linspace(y_min, y_max, 30)
+        l_pts = np.column_stack([np.interp(ys, left[:, 1], left[:, 0]), ys]).round().astype(np.int32)
+        r_pts = np.column_stack([np.interp(ys, right[:, 1], right[:, 0]), ys]).round().astype(np.int32)
         poly = np.vstack([l_pts, r_pts[::-1]])
 
         color = (0, 220, 0) if lx <= center_x <= rx else (220, 140, 0)
@@ -96,7 +97,88 @@ def draw_overlay(frame, lanes, alpha = 0.35):
 
     return cv2.addWeighted(overlay, alpha, frame, 1-alpha, 0)
 
+def get_lane_markings_mask(frame, lanes):
+    h, w = frame.shape[:2]
 
+    # Zones made from LaneATT points (narrower on the top, wider on the bottom)
+    seed_roi = np.zeros((h, w), dtype=np.uint8)
+    outer_roi = np.zeros((h, w), dtype=np.uint8)
+
+    for lane in lanes:
+        if len(lane) < 2:
+            continue
+        for i in range(len(lane) - 1):
+            p1 = (int(lane[i, 0]), int(lane[i, 1]))
+            p2 = (int(lane[i + 1, 0]), int(lane[i + 1, 1]))
+            y_mid = (p1[1] + p2[1]) * 0.5
+            seed_w = int(np.interp(y_mid, [h * 0.45, h], [6, 16]))
+            outer_w = int(np.interp(y_mid, [h * 0.45, h], [10, 30]))
+            cv2.line(seed_roi, p1, p2, 255, thickness=seed_w)
+            cv2.line(outer_roi, p1, p2, 255, thickness=outer_w)
+
+    if not np.any(seed_roi):
+        return seed_roi
+
+    #Preprocessing: delete uneven background with an opening + difference (signal - opening)
+    blurred = cv2.GaussianBlur(frame, (5, 5), 0)
+    signal = np.minimum(blurred[:, :, 1], blurred[:, :, 2])
+    k_bg = np.ones((3, 35), dtype=np.uint8)
+    background = cv2.morphologyEx(signal, cv2.MORPH_OPEN, k_bg)
+    diff = cv2.subtract(signal, background)
+    diff = cv2.GaussianBlur(diff, (3, 3), 0)
+
+    #Segmentation using Otsu method (only in the interior of the outer_roi)
+    roi_vals = diff[outer_roi == 255]
+    if roi_vals.size == 0 or roi_vals.max() < 20:
+        return np.zeros((h, w), dtype=np.uint8)
+
+    t_otsu, _ = cv2.threshold(
+        roi_vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    t = max(16.0, min(float(t_otsu), 26.0))
+    _, binary = cv2.threshold(diff, t, 255, cv2.THRESH_BINARY)
+    binary = cv2.bitwise_and(binary, outer_roi)
+
+    # Closing + opening
+    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    k_open = np.ones((2, 2), dtype=np.uint8)
+    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, k_close)
+    binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, k_open)
+
+    #Get the sure background with dilation (limited to outer_roi)
+    sure_bg_mask = cv2.dilate(binary, k_close, iterations=2)
+    sure_bg_mask = cv2.bitwise_and(sure_bg_mask, outer_roi)
+
+    #Distance transform (markings = 255, bg = 0)
+    dist = cv2.distanceTransform(binary, cv2.DIST_L2, 3)
+
+    #Sure interior, adapted to the perspective using a horizontal local maximum
+    local_max = cv2.dilate(dist, np.ones((1, 15), dtype=np.uint8))
+    sure_fg = np.where((binary == 255) & (dist >= 0.7 * local_max), 255, 0).astype(np.uint8)
+    sure_fg = cv2.bitwise_and(sure_fg, seed_roi)
+
+    if not np.any(sure_fg):
+        return np.zeros((h, w), dtype=np.uint8)
+
+    #Label connected components of sure foreground seeds
+    _, markers = cv2.connectedComponents(sure_fg)
+
+    #Unknown regions (dilated mask - sure centers)
+    unknown = cv2.subtract(sure_bg_mask, sure_fg)
+
+    #Markers matrix (BG = 1, objects >=2, unknown = 0)
+    markers = markers + 1
+    markers[unknown == 255] = 0
+
+    #3 channels conversion and Watershed
+    img_ws = cv2.cvtColor(cv2.convertScaleAbs(diff, alpha=2.0), cv2.COLOR_GRAY2BGR)
+    cv2.watershed(img_ws, markers)
+
+    #Division lines are markers == -1; final markings are markers > 1
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[markers > 1] = 255
+    mask = cv2.bitwise_and(mask, outer_roi)
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
 
 def process(q_in, q_out, gt_data=None):
     #processes each frame through the LaneATT model and draws the results
@@ -158,18 +240,22 @@ def process(q_in, q_out, gt_data=None):
 
                 all_lanes.append(pts)
 
-            #draw the lane overlay
+            markings_mask = get_lane_markings_mask(frame, all_lanes)
             processed_frames = draw_overlay(processed_frames, all_lanes)
 
-            #draw each point of the lane in red
             for pts in all_lanes:
                 for x, y in pts:
-                    cv2.circle(processed_frames, (x, y), 3, (0, 0, 255), thickness=-1)
+                    cv2.circle(processed_frames, (x, y), 2, (0, 0, 255), thickness=-1)
+
+            processed_frames[markings_mask == 255] = (0, 255, 255)
 
         # overlay running average of official metrics on the video frame
         if acc_list:
-            cv2.putText(processed_frames, f"Acc: {np.mean(acc_list) * 100:.1f}% | FP: {np.mean(fp_list)*100:.1f}% | FN: {np.mean(fn_list)*100:.1f}%",
-                        (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 23, 140), 2, cv2.LINE_AA)
+            metrics_text = f"Acc: {np.mean(acc_list) * 100:.1f}% | FP: {np.mean(fp_list) * 100:.1f}% | FN: {np.mean(fn_list) * 100:.1f}%"
+            cv2.putText(processed_frames, metrics_text, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4,
+                        cv2.LINE_AA)
+            cv2.putText(processed_frames, metrics_text, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2,
+                        cv2.LINE_AA)
         # increment frame counter for every processed frame
         frame_idx += 1
         q_out.put(processed_frames)

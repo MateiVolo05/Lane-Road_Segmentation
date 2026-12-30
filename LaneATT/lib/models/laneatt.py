@@ -6,10 +6,12 @@ import numpy as np
 import torch.nn as nn
 from torchvision.models import resnet18, resnet34
 
-try:  # compiled CUDA NMS (lib/nms): needed for training speed (nms_topk=3000); falls back to nms_pytorch
+nms_import_error = None
+try:  # compiled CUDA NMS (lib/nms); falls back to nms_pytorch on CPU
     from nms import nms as nms_cuda
-except ImportError:
+except (ImportError, OSError) as e:
     nms_cuda = None
+    nms_import_error = e
 from lib.lane import Lane
 from lib.focal_loss import FocalLoss
 
@@ -179,7 +181,14 @@ class LaneATT(nn.Module):
                 if proposals.shape[0] == 0:
                     proposals_list.append((proposals[[]], self.anchors[[]], attention_matrix[[]], None))
                     continue
-                nms_fn = nms_cuda if (nms_cuda is not None and proposals.is_cuda) else nms_pytorch
+                if proposals.is_cuda:
+                    if nms_cuda is None:
+                        raise RuntimeError(
+                            "CUDA is active, but the C++/CUDA NMS extension (lib/nms) could not be loaded."
+                        ) from nms_import_error
+                    nms_fn = nms_cuda
+                else:
+                    nms_fn = nms_pytorch
                 keep, num_to_keep, _ = nms_fn(proposals, scores, overlap=nms_thres, top_k=nms_topk)
                 keep = keep[:num_to_keep]
             proposals = proposals[keep]

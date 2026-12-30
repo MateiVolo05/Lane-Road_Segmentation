@@ -100,6 +100,40 @@ def get_pytorch_install_cmd(has_gpu, cuda_ver):
             return base_cmd
 
 
+def build_cuda_nms():
+    """
+    Compiles and installs LaneATT/lib/nms (C++/CUDA NMS extension).
+    """
+    nms_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "LaneATT", "lib", "nms"
+    )
+    if not os.path.isdir(nms_dir):
+        print(f"[WARNING] Folder not found: {nms_dir}. Skipping CUDA NMS build.")
+        return
+
+    if shutil.which("nvcc") is None:
+        print("[WARNING] 'nvcc' (CUDA Toolkit) not found. Cannot compile CUDA NMS.")
+        print("          On CUDA GPUs, laneatt.py will fail until lib/nms is compiled.")
+        return
+
+    import torch
+    if not torch.cuda.is_available():
+        print("[WARNING] PyTorch cannot access CUDA. Skipping CUDA NMS build.")
+        return
+
+    major, minor = torch.cuda.get_device_capability()
+    env = os.environ.copy()
+    env["TORCH_CUDA_ARCH_LIST"] = f"{major}.{minor}"
+
+    cmd = [
+        sys.executable, "-m", "pip", "install",
+        "--no-build-isolation", "--no-deps", nms_dir,
+    ]
+    print(f"\n[INFO] Compiling CUDA NMS (arch sm_{major}{minor})...")
+    print(f"       Command: {' '.join(cmd)}")
+    subprocess.check_call(cmd, env=env)
+
+
 def verify_installation():
     """
     Imports installed packages and prints a final hardware & environment summary.
@@ -121,6 +155,11 @@ def verify_installation():
         print(f"CUDA available      : {torch.cuda.is_available()}")
         if torch.cuda.is_available():
             print(f"Active GPU          : {torch.cuda.get_device_name(0)}")
+            try:
+                from nms import nms as nms_cuda
+                print("CUDA NMS (lib/nms)  : OK")
+            except (ImportError, OSError) as e:
+                print(f"CUDA NMS (lib/nms)  : FAILED ({e})")
         else:
             print("Active Device       : CPU")
     except Exception as e:
@@ -149,11 +188,30 @@ def main():
         print("\n[HARDWARE] CPU configuration will be made")
 
     # 3. Install PyTorch & Torchvision matching the hardware
-    pytorch_cmd = get_pytorch_install_cmd(has_gpu, cuda_ver)
-    run_command(pytorch_cmd, "Installing PyTorch and Torchvision")
+    #    (skip if CUDA-enabled PyTorch & Torchvision are already installed, e.g. in Colab)
+    skip_torch = False
+    if has_gpu:
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import torch, torchvision; raise SystemExit(0 if torch.cuda.is_available() else 1)",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        skip_torch = probe.returncode == 0
+
+    if not skip_torch:
+        pytorch_cmd = get_pytorch_install_cmd(has_gpu, cuda_ver)
+        run_command(pytorch_cmd, "Installing PyTorch and Torchvision")
+    else:
+        print("\n[INFO] PyTorch and Torchvision with CUDA are already installed. Skipping reinstall.")
 
     # 4. Install remaining project dependencies (main.py + LaneATT + TuSimple metrics)
     other_packages = [
+        "setuptools",    # required for --no-build-isolation when building lib/nms
+        "wheel",         # required for --no-build-isolation when building lib/nms
         "opencv-python",
         "numpy",
         "tqdm",
@@ -166,6 +224,9 @@ def main():
         [sys.executable, "-m", "pip", "install"] + other_packages,
         "Project dependency installations (OpenCV, NumPy, SciPy, Scikit-Learn, tqdm, etc.)",
     )
+
+    if has_gpu:
+        build_cuda_nms()
 
     # 5. Final verification
     verify_installation()
